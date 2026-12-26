@@ -21,7 +21,10 @@ button:disabled{opacity:.35}
 .stage{background:var(--stage);color:#fff;border-radius:18px;padding:20px;text-align:center;display:flex;flex-direction:column;gap:8px}
 .big{font-size:3.6rem;font-weight:800;line-height:1;color:var(--gold)}
 .code{font-size:4rem;font-weight:800;letter-spacing:.15em;color:var(--gold)}
-.bids{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
+.bids{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.custom{display:flex;gap:8px;align-items:flex-end}.custom label{flex:1;min-width:0}.custom button{flex:none}
+.tag{font-size:.8rem;font-weight:700;border:1px solid var(--line);border-radius:99px;padding:2px 8px;white-space:nowrap}
+.turn{border-color:var(--gold)}
 .bids button{min-height:64px;font-size:1.3rem}
 .row{display:flex;justify-content:space-between;align-items:center;gap:10px;border-bottom:1px solid var(--line);padding-bottom:6px}
 .row span{min-width:0;overflow-wrap:anywhere}
@@ -38,13 +41,11 @@ import { getDatabase, ref, get, set, onValue, runTransaction } from 'https://www
 
 /* ====== PEGA AQUÍ LA CONFIGURACIÓN DE TU PROYECTO DE FIREBASE ====== */
 const firebaseConfig = {
-  apiKey: "AIzaSyDSkMLCQDCLhT6iN4d9t4xh_knvouNpm4w",
-  authDomain: "pujas-juego.firebaseapp.com",
-  databaseURL: "https://pujas-juego-default-rtdb.europe-west1.firebasedatabase.app",
-  projectId: "pujas-juego",
-  storageBucket: "pujas-juego.firebasestorage.app",
-  messagingSenderId: "695370031901",
-  appId: "1:695370031901:web:f11b45f027dcfeb72077f4"
+  apiKey: "PEGA_AQUI",
+  authDomain: "PEGA_AQUI",
+  databaseURL: "PEGA_AQUI",
+  projectId: "PEGA_AQUI",
+  appId: "PEGA_AQUI"
 };
 /* ================================================================== */
 
@@ -79,21 +80,79 @@ function byId_(g, id) {
   for (var i = 0; i < g.players.length; i++) if (g.players[i].id === id) return g.players[i];
   return null;
 }
-function maxBid_(p) { return p.won.length >= MAX ? 0 : p.pts - (MAX - p.won.length - 1); }
+/* ---- Reglas del juego (puras, sin Firebase) ---- */
 function top_(g) { return g.bids[g.bids.length - 1] || null; }
-function settle_(g) {
-  if (g.phase !== 'play') return;
-  var left = g.players.filter(function (p) { return p.won.length < MAX; });
-  if (left.length === 1) {
-    var p = left[0];
-    while (p.won.length < MAX && g.i < g.items.length) {
-      p.pts--; p.won.push({ n: g.items[g.i++], c: 1, auto: true }); g.bids = [];
-    }
-  }
-  if (g.players.every(function (q) { return q.won.length >= MAX; })) g.phase = 'done';
+/* quienes pueden conseguir objetos: los que no han llegado a MAX */
+function elig_(g) { return g.players.filter(function (p) { return p.won.length < MAX; }); }
+/* quienes pueden actuar ahora: con hueco, con puntos y sin haber pasado */
+function actors_(g) {
+  return g.players.filter(function (p) { return p.won.length < MAX && p.pts > 0 && g.passed.indexOf(p.id) < 0; });
 }
-function snapshot_(g) {
-  g.prev = JSON.stringify({ i: g.i, bids: g.bids, skipped: g.skipped, players: g.players });
+/* siguiente jugador con turno después de fromId (en orden de mesa) */
+function nextActor_(g, fromId) {
+  var act = actors_(g), n = g.players.length, k = -1, s, p;
+  for (var i = 0; i < n; i++) if (g.players[i].id === fromId) k = i;
+  for (s = 1; s <= n; s++) {
+    p = g.players[(k + s) % n];
+    if (act.indexOf(p) >= 0) return p.id;
+  }
+  return null;
+}
+function snap_(g) { return JSON.stringify({ i: g.i, skipped: g.skipped, players: g.players }); }
+/* empieza un objeto: el primero en pujar rota con cada objeto */
+function begin_(g) {
+  var n = g.players.length, act, s, p;
+  g.bids = []; g.passed = []; g.live = true; g.turn = null; g.lastActor = null;
+  act = actors_(g);
+  for (s = 0; s < n; s++) {
+    p = g.players[(g.i + s) % n];
+    if (act.indexOf(p) >= 0) { g.turn = p.id; break; }
+  }
+  g.cur = snap_(g);
+}
+/* entre los que se quedaron sin puntos, el más próximo por turno después de quien actuó el último
+   (si nadie ha actuado en este objeto, empezando por el jugador que toca) */
+function pickPassive_(g, list, fromId) {
+  var n = g.players.length, k = -1, s, p, i;
+  for (i = 0; i < n; i++) if (g.players[i].id === fromId) k = i;
+  for (s = 0; s < n; s++) {
+    p = g.players[(k >= 0 ? k + 1 + s : g.i + s) % n];
+    if (list.indexOf(p) >= 0) return p;
+  }
+  return null;
+}
+/* aplica las reglas hasta que haga falta que alguien juegue */
+function resolve_(g) {
+  if (g.phase !== 'play') return;
+  for (var guard = 0; guard < 1000; guard++) {
+    if (g.players.every(function (p) { return p.won.length >= MAX; })) { g.phase = 'done'; g.live = false; g.turn = null; return; }
+    var item = g.items[g.i];
+    if (!item) { g.live = false; g.turn = null; return; }
+    if (!g.live) begin_(g);
+    var act = actors_(g), t = top_(g), left = elig_(g);
+    var passive = left.filter(function (p) { return p.pts <= 0 && g.passed.indexOf(p.id) < 0; });
+    var winner = null, cost = 0, discard = false, free = false;
+    if (left.length === 1) {
+      winner = left[0]; free = true;                        // solo queda una persona sin completar: gratis
+    } else if (t && act.every(function (p) { return p.id === t.id; })) {
+      winner = byId_(g, t.id); cost = t.amount;            // todos los demás pasaron
+    } else if (!t && act.length === 0) {
+      if (passive.length) { winner = pickPassive_(g, passive, g.lastActor); free = true; } // sin puntos: gratis
+      else discard = true;                                  // todos pasaron
+    }
+    if (!winner && !discard) {
+      if (!act.some(function (p) { return p.id === g.turn; })) g.turn = nextActor_(g, g.turn);
+      return;
+    }
+    if (winner) {
+      winner.pts -= cost; winner.won.push({ n: item, c: cost, auto: free });
+      g.last = { n: item, who: winner.name, c: cost, auto: free };
+    } else {
+      g.skipped.push(item);
+      g.last = { n: item, none: true };
+    }
+    g.prev = g.cur; g.i++; g.live = false; g.turn = null;
+  }
 }
 
 function view(g) {
@@ -102,8 +161,10 @@ function view(g) {
   const t = top_(g);
   return {
     v: g.v, code: g.code, phase: g.phase, cat: g.cat, others: g.others, me: me.id, host: me.id === 1,
-    lot: g.i, item: g.items[g.i] || null, nbids: g.bids.length, top: t ? { id: t.id, amount: t.amount } : null,
-    players: g.players.map(p => ({ id: p.id, name: p.name, pts: p.pts, won: p.won, max: maxBid_(p) })),
+    lot: g.i, item: g.items[g.i] || null, price: t ? t.amount : 0, top: t ? { id: t.id, amount: t.amount } : null,
+    turn: g.live ? g.turn : null, last: g.last || null,
+    players: g.players.map(p => ({ id: p.id, name: p.name, pts: p.pts, won: p.won, full: p.won.length >= MAX,
+      passed: !!g.live && g.passed.indexOf(p.id) >= 0 })),
     skipped: g.skipped, canUndo: !!g.prev
   };
 }
@@ -142,7 +203,7 @@ const api = {
     for (let tries = 0; tries < 8; tries++) {
       const code = String(Math.floor(1000 + Math.random() * 9000));
       try { await set(at(code + '/host'), uid); } catch (e) { continue; } // código ocupado
-      const g = { code, v: 1, phase: 'lobby', cat, others, items, i: 0, bids: [], skipped: [], nextId: 2, prev: null,
+      const g = { code, v: 1, phase: 'lobby', cat, others, items, i: 0, bids: [], passed: [], live: false, turn: null, last: null, cur: null, skipped: [], nextId: 2, prev: null,
         players: [{ id: 1, uid, name, pts: START, won: [] }] };
       await set(at(code + '/state'), JSON.stringify(g));
       return { code, state: view(g) };
@@ -175,52 +236,57 @@ const api = {
     return mutate(code, true, g => {
       const q = byId_(g, id);
       if (!q || q.id === 1) return;
+      if (g.phase === 'play' && g.live && g.turn === id) { g.passed.push(id); g.turn = nextActor_(g, id); }
       g.players.splice(g.players.indexOf(q), 1);
       g.bids = g.bids.filter(b => b.id !== id);
+      g.passed = g.passed.filter(x => x !== id);
       g.prev = null;
-      settle_(g);
+      if (g.phase === 'play') { g.cur = snap_(g); resolve_(g); }
     });
   },
   startGame: code => mutate(code, true, g => {
     if (g.phase !== 'lobby') return;
     if (g.players.length !== g.others + 1) throw new Error('Todavía faltan personas por unirse.');
-    g.phase = 'play';
+    g.phase = 'play'; g.live = false;
+    resolve_(g);
   }),
-  bid: (code, lot, amount) => mutate(code, false, (g, me) => {
-    const t = top_(g);
-    if (g.phase !== 'play' || lot !== g.i || !g.items[g.i]) throw new Error('Ese lote ya ha terminado.');
-    if (t && t.id === me.id) throw new Error('Ya vas ganando.');
-    if (t && amount <= t.amount) throw new Error('Te han adelantado. Vuelve a pujar.');
-    if (!(amount >= 1 && amount <= maxBid_(me))) throw new Error('No te llegan los puntos.');
+  bid: (code, lot, amount, custom) => mutate(code, false, (g, me) => {
+    if (g.phase !== 'play' || !g.live || lot !== g.i || !g.items[g.i]) throw new Error('Ese objeto ya ha terminado.');
+    if (g.turn !== me.id) throw new Error('No es tu turno.');
+    const price = (top_(g) || { amount: 0 }).amount;
+    amount = Math.floor(Number(amount));
+    if (!(amount > price)) throw new Error('Tienes que superar la puja actual (' + price + ').');
+    if (amount > me.pts) throw new Error('No te llegan los puntos.');
+    if (custom && amount === me.pts) throw new Error('Para pujar todos tus puntos usa el botón Máximo.');
     g.bids.push({ id: me.id, amount });
+    g.lastActor = me.id;
+    g.turn = nextActor_(g, me.id);
+    resolve_(g);
   }),
-  closeLot: (code, lot, nbids) => mutate(code, true, g => {
-    if (g.phase !== 'play' || lot !== g.i || !g.items[g.i]) return;
-    if (nbids !== g.bids.length) throw new Error('Ha entrado una puja nueva. Revisa antes de cerrar.');
-    snapshot_(g);
-    const t = top_(g);
-    if (t) {
-      const p = byId_(g, t.id);
-      p.pts -= t.amount; p.won.push({ n: g.items[g.i], c: t.amount });
-    } else g.skipped.push(g.items[g.i]);
-    g.i++; g.bids = [];
-    settle_(g);
+  pass: (code, lot) => mutate(code, false, (g, me) => {
+    if (g.phase !== 'play' || !g.live || lot !== g.i || !g.items[g.i]) throw new Error('Ese objeto ya ha terminado.');
+    if (g.turn !== me.id) throw new Error('No es tu turno.');
+    g.passed.push(me.id);
+    g.lastActor = me.id;
+    g.turn = nextActor_(g, me.id);
+    resolve_(g);
   }),
   undoLot: code => mutate(code, true, g => {
     if (!g.prev) return;
     const x = JSON.parse(g.prev);
-    g.i = x.i; g.bids = x.bids; g.skipped = x.skipped; g.players = x.players;
-    g.phase = 'play'; g.prev = null;
+    g.i = x.i; g.skipped = x.skipped; g.players = x.players;
+    g.phase = 'play'; g.prev = null; g.live = false; g.last = null;
+    resolve_(g);
   }),
   addItems: (code, text) => {
     const extra = lines_(text);
     if (!extra.length) return Promise.reject(new Error('Escribe los objetos, uno por línea.'));
-    return mutate(code, true, g => { g.items = g.items.concat(shuffle_(extra)); settle_(g); });
+    return mutate(code, true, g => { g.items = g.items.concat(shuffle_(extra)); resolve_(g); });
   }
 };
 var app = document.getElementById('app');
 var S = null, session = null, screen = 'home', msg = '', busy = false, confirmKick = null;
-var form = { name: '', code: '', others: '2', cat: '', text: '', extra: '' };
+var form = { name: '', code: '', others: '2', cat: '', text: '', extra: '', custom: '' };
 
 function store(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } }
 form.name = store('subasta-name') || '';
@@ -318,7 +384,7 @@ function homeView() {
       btn('Volver', function () { go('home'); })];
   }
   return [h('h1', {}, 'La gran subasta'),
-    h('p', { 'class': 'muted' }, '20 puntos cada uno, 5 objetos como máximo.'),
+    h('p', { 'class': 'muted' }, '20 puntos cada uno, 5 objetos como máximo. En cada objeto se puja por turnos y quien pasa queda fuera de ese objeto.'),
     btn('Crear partida', function () { go('create'); }, 'primary'),
     btn('Unirme con un código', function () { go('join'); }, 'gold')];
 }
@@ -348,9 +414,11 @@ function lobbyView() {
 
 function standings() {
   return panel(h('h2', {}, 'Jugadores'), S.players.map(function (p) {
+    var tag = p.full ? 'completo' : S.turn === p.id ? 'su turno' : p.passed ? 'ha pasado' : p.pts <= 0 ? 'sin puntos' : null;
     return h('div', {},
-      h('div', { 'class': 'row' }, h('span', {}, p.name + (p.id === S.me ? ' (tú)' : '') + ': ' + p.pts + ' pt, ' + p.won.length + '/5'), kickBtn(p)),
-      p.won.length ? h('p', { 'class': 'muted' }, p.won.map(function (w) { return w.n + ' (' + w.c + (w.auto ? ', automático' : '') + ')'; }).join(' · ')) : null);
+      h('div', { 'class': 'row' }, h('span', {}, p.name + (p.id === S.me ? ' (tú)' : '') + ': ' + p.pts + ' pt, ' + p.won.length + '/5 '),
+        tag ? h('span', { 'class': 'tag' + (S.turn === p.id ? ' turn' : '') }, tag) : null, kickBtn(p)),
+      p.won.length ? h('p', { 'class': 'muted' }, p.won.map(function (w) { return w.n + ' (' + w.c + (w.auto ? ', sin puja' : '') + ')'; }).join(' · ')) : null);
   }));
 }
 function undoBtn() { return S.host ? btn('Deshacer último lote', function () { act('undoLot'); }, null, !S.canUndo) : null; }
@@ -374,20 +442,48 @@ function gameView() {
       standings(), undoBtn(), exitBtn()];
   }
   var me = S.players.filter(function (p) { return p.id === S.me; })[0];
-  var price = S.top ? S.top.amount : 0, lead = S.top && S.top.id === S.me;
-  var leader = S.top ? S.players.filter(function (p) { return p.id === S.top.id; })[0].name : null;
-  var b = function (label, amount) {
-    return btn(label, function () { act('bid', S.lot, amount); }, 'primary', lead || amount > me.max || amount <= price);
-  };
+  var price = S.price, lead = S.top && S.top.id === S.me, myTurn = S.turn === S.me;
+  var name = function (id) { return S.players.filter(function (p) { return p.id === id; })[0].name; };
+  if (!myTurn) confirmPass = false;
+  var last = S.last ? (S.last.none ? 'Anterior: «' + S.last.n + '» se ha descartado, todos pasaron.'
+    : 'Anterior: «' + S.last.n + '» para ' + S.last.who + (S.last.auto ? ' sin puja.' : ' por ' + S.last.c + ' pt.')) : null;
+  var state = me.full ? 'Ya tienes tus 5 objetos.'
+    : me.pts <= 0 ? 'Te has quedado sin puntos. Si el resto pasa, te darán el objeto.'
+    : me.passed ? 'Has pasado en este objeto.'
+    : myTurn ? 'Es tu turno. Te quedan ' + me.pts + ' puntos.'
+    : 'Te quedan ' + me.pts + ' puntos.';
+  var controls = null;
+  if (myTurn) {
+    var maxOff = me.pts <= price;
+    controls = panel(
+      h('div', { 'class': 'bids' },
+        btn('+1 (' + (price + 1) + ')', function () { act('bid', S.lot, price + 1); }, 'primary', price + 1 > me.pts),
+        btn('Máximo (' + me.pts + ')', function () { act('bid', S.lot, me.pts); }, 'primary', maxOff)),
+      h('div', { 'class': 'custom' },
+        field('Otra cantidad', 'custom', { inputmode: 'numeric', placeholder: 'Más de ' + price }),
+        btn('Pujar', function () {
+          var n = Number(form.custom);
+          if (!form.custom || !isFinite(n) || n !== Math.floor(n)) { msg = 'Escribe un número entero.'; return render(); }
+          if (n <= price) { msg = 'Tienes que superar la puja actual (' + price + ').'; return render(); }
+          if (n > me.pts) { msg = 'Solo tienes ' + me.pts + ' puntos.'; return render(); }
+          if (n === me.pts) { msg = 'Para pujar todos tus puntos usa el botón Máximo.'; return render(); }
+          form.custom = ''; act('bid', S.lot, n, true);
+        })),
+      btn(confirmPass ? '¿Seguro? Pulsa otra vez para pasar' : 'Pasar', function () {
+        if (!confirmPass) { confirmPass = true; render(); return; }
+        confirmPass = false; act('pass', S.lot);
+      }, 'gold'));
+  }
   return [
-    h('div', { 'class': 'stage' }, h('p', {}, S.cat + ' · Lote ' + (S.lot + 1)), h('h1', {}, S.item), h('div', { 'class': 'big' }, price),
-      h('p', {}, leader ? (lead ? 'Vas ganando' : 'Va ganando ' + leader) : 'Sin pujas todavía')),
-    h('div', { 'class': 'bids' }, b('+1', price + 1), b('+3', price + 3), b('Máx ' + me.max, me.max)),
-    h('p', { 'class': 'muted' }, me.won.length >= 5 ? 'Ya tienes tus 5 objetos.' : 'Te quedan ' + me.pts + ' puntos. Puedes pujar hasta ' + me.max + '.'),
-    S.host ? (S.top ? btn('¡Adjudicado a ' + leader + '!', function () { act('closeLot', S.lot, S.nbids); }, 'gold')
-                    : btn('Nadie puja: saltar objeto', function () { act('closeLot', S.lot, S.nbids); }, 'gold')) : null,
+    h('div', { 'class': 'stage', 'aria-live': 'polite' }, h('p', {}, S.cat + ' · Objeto ' + (S.lot + 1)), h('h1', {}, S.item), h('div', { 'class': 'big' }, price),
+      h('p', {}, S.top ? (lead ? 'Vas ganando' : 'Va ganando ' + name(S.top.id)) : 'Sin pujas todavía'),
+      S.turn ? h('p', {}, myTurn ? 'Te toca' : 'Turno de ' + name(S.turn)) : null),
+    h('p', { 'class': 'muted' }, state),
+    controls,
+    last ? h('p', { 'class': 'muted' }, last) : null,
     standings(), undoBtn(), exitBtn()];
 }
+var confirmPass = false;
 
 function render() {
   var a = document.activeElement, id = a && a.id, pos = a && a.selectionStart;
