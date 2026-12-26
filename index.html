@@ -1,0 +1,407 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>La gran subasta</title>
+<style>
+:root{--bg:#eceefa;--card:#fff;--fg:#1d1840;--muted:#5d5980;--line:#cfd1e8;--accent:#3b35c4;--stage:#241d52;--gold:#ffc83d}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.45 system-ui,sans-serif}
+main{max-width:520px;margin:0 auto;padding:16px;display:flex;flex-direction:column;gap:14px}
+h1{font-size:1.8rem;line-height:1.1;margin:0;overflow-wrap:anywhere}h2{font-size:1.1rem;margin:0}p{margin:0}
+.muted{color:var(--muted)}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:10px}
+label{font-weight:700;display:flex;flex-direction:column;gap:6px}
+input,textarea,select{font:inherit;width:100%;padding:11px;border:1px solid var(--line);border-radius:9px;background:var(--bg);color:var(--fg)}
+button{font:700 1rem system-ui,sans-serif;min-height:46px;padding:10px 14px;border:1px solid var(--line);border-radius:9px;background:var(--card);color:var(--fg)}
+button:disabled{opacity:.35}
+.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.gold{background:var(--gold);border-color:var(--gold);color:#2a1d00}
+.stage{background:var(--stage);color:#fff;border-radius:18px;padding:20px;text-align:center;display:flex;flex-direction:column;gap:8px}
+.big{font-size:3.6rem;font-weight:800;line-height:1;color:var(--gold)}
+.code{font-size:4rem;font-weight:800;letter-spacing:.15em;color:var(--gold)}
+.bids{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
+.bids button{min-height:64px;font-size:1.3rem}
+.row{display:flex;justify-content:space-between;align-items:center;gap:10px;border-bottom:1px solid var(--line);padding-bottom:6px}
+.row span{min-width:0;overflow-wrap:anywhere}
+.row button{min-height:38px;padding:4px 10px}
+.msg{border:2px solid var(--gold);border-radius:9px;padding:10px;background:var(--card)}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<script type="module">
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/13.3.0/firebase-app.js';
+import { getAuth, signInAnonymously } from 'https://www.gstatic.com/firebasejs/13.3.0/firebase-auth.js';
+import { getDatabase, ref, get, set, onValue, runTransaction } from 'https://www.gstatic.com/firebasejs/13.3.0/firebase-database.js';
+
+/* ====== PEGA AQUÍ LA CONFIGURACIÓN DE TU PROYECTO DE FIREBASE ====== */
+const firebaseConfig = {
+  apiKey: "AIzaSyDSkMLCQDCLhT6iN4d9t4xh_knvouNpm4w",
+  authDomain: "pujas-juego.firebaseapp.com",
+  databaseURL: "https://pujas-juego-default-rtdb.europe-west1.firebasedatabase.app",
+  projectId: "pujas-juego",
+  storageBucket: "pujas-juego.firebasestorage.app",
+  messagingSenderId: "695370031901",
+  appId: "1:695370031901:web:f11b45f027dcfeb72077f4"
+};
+/* ================================================================== */
+
+const MAX = 5, START = 20;
+let db, uid, ready, stop = null;
+async function connect() {
+  if (firebaseConfig.databaseURL === 'PEGA_AQUI') throw new Error('Falta pegar la configuración de Firebase en index.html.');
+  const app = initializeApp(firebaseConfig);
+  const auth = getAuth(app);
+  await auth.authStateReady();
+  if (!auth.currentUser) await signInAnonymously(auth);
+  uid = auth.currentUser.uid;
+  db = getDatabase(app);
+}
+const at = path => ref(db, 'games/' + path);
+function clean_(s, n) { return String(s || '').replace(/\s+/g, ' ').trim().slice(0, n); }
+function lines_(text) {
+  return String(text || '').split('\n').map(function (s) { return clean_(s, 80); })
+    .filter(String).slice(0, 100);
+}
+function shuffle_(a) {
+  for (var i = a.length - 1; i > 0; i--) {
+    var j = Math.floor(Math.random() * (i + 1)), t = a[i]; a[i] = a[j]; a[j] = t;
+  }
+  return a;
+}
+function find_(g, token) {
+  for (var i = 0; i < g.players.length; i++) if (g.players[i].uid === token) return g.players[i];
+  return null;
+}
+function byId_(g, id) {
+  for (var i = 0; i < g.players.length; i++) if (g.players[i].id === id) return g.players[i];
+  return null;
+}
+function maxBid_(p) { return p.won.length >= MAX ? 0 : p.pts - (MAX - p.won.length - 1); }
+function top_(g) { return g.bids[g.bids.length - 1] || null; }
+function settle_(g) {
+  if (g.phase !== 'play') return;
+  var left = g.players.filter(function (p) { return p.won.length < MAX; });
+  if (left.length === 1) {
+    var p = left[0];
+    while (p.won.length < MAX && g.i < g.items.length) {
+      p.pts--; p.won.push({ n: g.items[g.i++], c: 1, auto: true }); g.bids = [];
+    }
+  }
+  if (g.players.every(function (q) { return q.won.length >= MAX; })) g.phase = 'done';
+}
+function snapshot_(g) {
+  g.prev = JSON.stringify({ i: g.i, bids: g.bids, skipped: g.skipped, players: g.players });
+}
+
+function view(g) {
+  const me = find_(g, uid);
+  if (!me) return { gone: true };
+  const t = top_(g);
+  return {
+    v: g.v, code: g.code, phase: g.phase, cat: g.cat, others: g.others, me: me.id, host: me.id === 1,
+    lot: g.i, item: g.items[g.i] || null, nbids: g.bids.length, top: t ? { id: t.id, amount: t.amount } : null,
+    players: g.players.map(p => ({ id: p.id, name: p.name, pts: p.pts, won: p.won, max: maxBid_(p) })),
+    skipped: g.skipped, canUndo: !!g.prev
+  };
+}
+
+/* Cambia la partida en una transacción: si dos móviles pujan a la vez, entran de una en una */
+async function change(code, fn) {
+  let error = null;
+  const r = await runTransaction(at(code + '/state'), raw => {
+    error = null;
+    if (raw === null) return raw;
+    const g = JSON.parse(raw);
+    try { fn(g, find_(g, uid)); } catch (e) { error = e; return; }
+    g.v++;
+    return JSON.stringify(g);
+  }, { applyLocally: false });
+  if (error) throw error;
+  const raw = r.snapshot.val();
+  return raw ? view(JSON.parse(raw)) : { gone: true };
+}
+function mutate(code, hostOnly, fn) {
+  return change(code, (g, me) => {
+    if (!me) throw new Error('Ya no estás en esta partida.');
+    if (hostOnly && me.id !== 1) throw new Error('Solo puede hacerlo quien creó la partida.');
+    fn(g, me);
+  });
+}
+
+const api = {
+  async createGame(name, others, cat, text) {
+    name = clean_(name, 16); cat = clean_(cat, 60);
+    others = Math.max(1, Math.min(9, Math.floor(Number(others)) || 1));
+    if (!name) throw new Error('Escribe tu nombre.');
+    if (!cat) throw new Error('Escribe una categoría.');
+    const items = shuffle_(lines_(text));
+    if (!items.length) throw new Error('Escribe los objetos, uno por línea.');
+    for (let tries = 0; tries < 8; tries++) {
+      const code = String(Math.floor(1000 + Math.random() * 9000));
+      try { await set(at(code + '/host'), uid); } catch (e) { continue; } // código ocupado
+      const g = { code, v: 1, phase: 'lobby', cat, others, items, i: 0, bids: [], skipped: [], nextId: 2, prev: null,
+        players: [{ id: 1, uid, name, pts: START, won: [] }] };
+      await set(at(code + '/state'), JSON.stringify(g));
+      return { code, state: view(g) };
+    }
+    throw new Error('No se ha podido crear la partida. Revisa las reglas de la base de datos.');
+  },
+  async joinGame(code, name) {
+    code = clean_(code, 4); name = clean_(name, 16);
+    if (!name) throw new Error('Escribe tu nombre.');
+    if (!/^\d{4}$/.test(code)) throw new Error('El código son 4 números.');
+    let snap;
+    try { snap = await get(at(code)); } catch (e) { throw new Error('Te han sacado de esta partida.'); }
+    if (!snap.child('state').exists()) throw new Error('No hay ninguna partida con ese código.');
+    const state = await change(code, (g, me) => {
+      if (me) return;
+      if (g.phase !== 'lobby') throw new Error('Esa partida ya ha empezado.');
+      if (g.players.length > g.others) throw new Error('La partida está completa.');
+      if (g.players.some(p => p.name.toLowerCase() === name.toLowerCase())) throw new Error('Ese nombre ya está cogido.');
+      g.players.push({ id: g.nextId++, uid, name, pts: START, won: [] });
+    });
+    return { code, state };
+  },
+  setOthers: (code, n) => mutate(code, true, g => {
+    if (g.phase === 'lobby') g.others = Math.max(1, g.players.length - 1, Math.min(9, Math.floor(Number(n)) || 1));
+  }),
+  async kick(code, id) {
+    const snap = await get(at(code + '/state'));
+    const p = byId_(JSON.parse(snap.val()), id);
+    if (p && p.id !== 1) await set(at(code + '/banned/' + p.uid), true);
+    return mutate(code, true, g => {
+      const q = byId_(g, id);
+      if (!q || q.id === 1) return;
+      g.players.splice(g.players.indexOf(q), 1);
+      g.bids = g.bids.filter(b => b.id !== id);
+      g.prev = null;
+      settle_(g);
+    });
+  },
+  startGame: code => mutate(code, true, g => {
+    if (g.phase !== 'lobby') return;
+    if (g.players.length !== g.others + 1) throw new Error('Todavía faltan personas por unirse.');
+    g.phase = 'play';
+  }),
+  bid: (code, lot, amount) => mutate(code, false, (g, me) => {
+    const t = top_(g);
+    if (g.phase !== 'play' || lot !== g.i || !g.items[g.i]) throw new Error('Ese lote ya ha terminado.');
+    if (t && t.id === me.id) throw new Error('Ya vas ganando.');
+    if (t && amount <= t.amount) throw new Error('Te han adelantado. Vuelve a pujar.');
+    if (!(amount >= 1 && amount <= maxBid_(me))) throw new Error('No te llegan los puntos.');
+    g.bids.push({ id: me.id, amount });
+  }),
+  closeLot: (code, lot, nbids) => mutate(code, true, g => {
+    if (g.phase !== 'play' || lot !== g.i || !g.items[g.i]) return;
+    if (nbids !== g.bids.length) throw new Error('Ha entrado una puja nueva. Revisa antes de cerrar.');
+    snapshot_(g);
+    const t = top_(g);
+    if (t) {
+      const p = byId_(g, t.id);
+      p.pts -= t.amount; p.won.push({ n: g.items[g.i], c: t.amount });
+    } else g.skipped.push(g.items[g.i]);
+    g.i++; g.bids = [];
+    settle_(g);
+  }),
+  undoLot: code => mutate(code, true, g => {
+    if (!g.prev) return;
+    const x = JSON.parse(g.prev);
+    g.i = x.i; g.bids = x.bids; g.skipped = x.skipped; g.players = x.players;
+    g.phase = 'play'; g.prev = null;
+  }),
+  addItems: (code, text) => {
+    const extra = lines_(text);
+    if (!extra.length) return Promise.reject(new Error('Escribe los objetos, uno por línea.'));
+    return mutate(code, true, g => { g.items = g.items.concat(shuffle_(extra)); settle_(g); });
+  }
+};
+var app = document.getElementById('app');
+var S = null, session = null, screen = 'home', msg = '', busy = false, confirmKick = null;
+var form = { name: '', code: '', others: '2', cat: '', text: '', extra: '' };
+
+function store(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } }
+form.name = store('subasta-name') || '';
+try { session = JSON.parse(store('subasta-session')); } catch (e) {}
+
+function fail(e) {
+  busy = false;
+  msg = /permission.denied/i.test(String(e.code || e.message)) ? 'Firebase no permite esta acción. Revisa las reglas, o puede que te hayan sacado.' : String(e.message || e);
+  render();
+}
+function call(fn, args, ok) {
+  ready.then(function () { return api[fn].apply(null, args); }).then(ok, fail);
+}
+/* acciones dentro de una partida */
+function act(fn) {
+  var args = [session.code].concat([].slice.call(arguments, 1));
+  busy = true; msg = ''; render();
+  call(fn, args, function (s) { busy = false; apply(s); });
+}
+function apply(s) {
+  if (!session) return;
+  if (s.gone) { leave('Ya no estás en esa partida.'); return; }
+  if (!S || s.v >= S.v) S = s;
+  render();
+}
+/* Firebase avisa al momento de cada cambio */
+function listen() {
+  if (stop) stop();
+  stop = onValue(at(session.code + '/state'), function (snap) {
+    var raw = snap.val();
+    apply(raw ? view(JSON.parse(raw)) : { gone: true });
+  }, function () { leave('Te han sacado de la partida.'); });
+}
+function enter(r) {
+  busy = false; msg = ''; S = r.state;
+  session = { code: r.code };
+  store('subasta-session', JSON.stringify(session));
+  store('subasta-name', form.name);
+  render(); listen();
+}
+function leave(text) {
+  if (stop) stop(); stop = null;
+  session = null; S = null; screen = 'home'; msg = text || ''; busy = false;
+  store('subasta-session', 'null'); render();
+}
+
+function h(tag, props) {
+  var e = document.createElement(tag);
+  for (var k in props || {}) {
+    var v = props[k];
+    if (k.slice(0, 2) === 'on') e[k] = v;
+    else if (k === 'value') e.value = v;
+    else if (v !== false && v != null) e.setAttribute(k, v === true ? '' : v);
+  }
+  [].slice.call(arguments, 2).forEach(function add(c) {
+    if (Array.isArray(c)) c.forEach(add); else if (c || c === 0) e.append(c);
+  });
+  return e;
+}
+function btn(text, fn, cls, off) { return h('button', { type: 'button', 'class': cls, disabled: off || busy, onclick: fn }, text); }
+function field(label, key, props, tag) {
+  props = props || {};
+  props.id = key; props.value = form[key];
+  props.oninput = function (e) { form[key] = e.target.value; };
+  return h('label', {}, label, h(tag || 'input', props));
+}
+function panel() { return h.apply(null, ['div', { 'class': 'panel' }].concat([].slice.call(arguments))); }
+function go(s) { screen = s; msg = ''; render(); }
+
+function homeView() {
+  if (screen === 'create') {
+    var sel = h('select', { id: 'others', onchange: function (e) { form.others = e.target.value; } },
+      [1,2,3,4,5,6,7,8,9].map(function (n) { return h('option', { value: String(n) }, n + (n === 1 ? ' persona' : ' personas')); }));
+    sel.value = form.others;
+    return [h('h1', {}, 'Nueva partida'), panel(
+      field('Tu nombre', 'name', { maxlength: 16 }),
+      h('label', {}, '¿Cuántas personas más se van a unir?', sel),
+      field('Categoría', 'cat', { maxlength: 60, placeholder: 'Ej.: superpoderes' }),
+      field('Objetos de la categoría, uno por línea', 'text', { rows: 8 }, 'textarea'),
+      h('p', { 'class': 'muted' }, 'Con ' + (Number(form.others) + 1) + ' jugadores conviene poner al menos ' + (Number(form.others) + 1) * 5 + '.')),
+      btn(busy ? 'Creando…' : 'Crear partida', function () {
+        busy = true; msg = ''; render();
+        call('createGame', [form.name, form.others, form.cat, form.text], function (r) { form.text = ''; enter(r); });
+      }, 'primary'),
+      btn('Volver', function () { go('home'); })];
+  }
+  if (screen === 'join') {
+    return [h('h1', {}, 'Unirme a una partida'), panel(
+      field('Tu nombre', 'name', { maxlength: 16 }),
+      field('Código de la partida', 'code', { maxlength: 4, inputmode: 'numeric' })),
+      btn(busy ? 'Entrando…' : 'Entrar', function () {
+        busy = true; msg = ''; render();
+        call('joinGame', [form.code, form.name], enter);
+      }, 'primary'),
+      btn('Volver', function () { go('home'); })];
+  }
+  return [h('h1', {}, 'La gran subasta'),
+    h('p', { 'class': 'muted' }, '20 puntos cada uno, 5 objetos como máximo.'),
+    btn('Crear partida', function () { go('create'); }, 'primary'),
+    btn('Unirme con un código', function () { go('join'); }, 'gold')];
+}
+
+/* botón Eliminar con segunda pulsación para confirmar */
+function kickBtn(p) {
+  if (!S.host || p.id === 1) return null;
+  return btn(confirmKick === p.id ? '¿Seguro?' : 'Eliminar', function () {
+    if (confirmKick !== p.id) { confirmKick = p.id; render(); return; }
+    confirmKick = null; act('kick', p.id);
+  });
+}
+function lobbyView() {
+  var joined = S.players.length - 1;
+  return [
+    h('div', { 'class': 'stage' }, h('p', {}, 'Código de la partida'), h('div', { 'class': 'code' }, S.code), h('p', {}, 'Categoría: ' + S.cat)),
+    panel(h('h2', {}, 'Se han unido ' + joined + ' de ' + S.others),
+      S.players.map(function (p) {
+        return h('div', { 'class': 'row' }, h('span', {}, p.name + (p.id === S.me ? ' (tú)' : p.id === 1 ? ' (anfitrión)' : '')), kickBtn(p));
+      }),
+      S.host ? h('div', { 'class': 'row' }, h('span', {}, 'Personas que se unen: ' + S.others),
+        h('span', {}, btn('−', function () { act('setOthers', S.others - 1); }, null, S.others <= Math.max(1, joined)), ' ',
+          btn('+', function () { act('setOthers', S.others + 1); }, null, S.others >= 9))) : null),
+    S.host ? btn('Comenzar', function () { act('startGame'); }, 'primary', joined !== S.others)
+           : h('p', { 'class': 'muted' }, 'Esperando a que empiece la partida…')];
+}
+
+function standings() {
+  return panel(h('h2', {}, 'Jugadores'), S.players.map(function (p) {
+    return h('div', {},
+      h('div', { 'class': 'row' }, h('span', {}, p.name + (p.id === S.me ? ' (tú)' : '') + ': ' + p.pts + ' pt, ' + p.won.length + '/5'), kickBtn(p)),
+      p.won.length ? h('p', { 'class': 'muted' }, p.won.map(function (w) { return w.n + ' (' + w.c + (w.auto ? ', automático' : '') + ')'; }).join(' · ')) : null);
+  }));
+}
+function undoBtn() { return S.host ? btn('Deshacer último lote', function () { act('undoLot'); }, null, !S.canUndo) : null; }
+var confirmExit = false;
+function exitBtn() {
+  return btn(confirmExit ? 'Pulsa otra vez para salir (no podrás volver)' : 'Salir', function () {
+    if (!confirmExit) { confirmExit = true; render(); return; }
+    confirmExit = false; leave();
+  });
+}
+
+function gameView() {
+  if (S.phase === 'done') {
+    return [h('div', { 'class': 'stage' }, h('h1', {}, 'Subasta cerrada'), h('p', {}, 'Ahora votad quién tiene la mejor colección.')),
+      standings(), undoBtn(), exitBtn()];
+  }
+  if (!S.item) {
+    return [h('div', { 'class': 'stage' }, h('h1', {}, 'Faltan objetos'), h('p', {}, S.host ? 'Añade más para terminar.' : 'Esperando al anfitrión…')),
+      S.host ? panel(field('Más objetos, uno por línea', 'extra', { rows: 5 }, 'textarea'),
+        btn('Añadir', function () { var t = form.extra; form.extra = ''; act('addItems', t); }, 'primary')) : null,
+      standings(), undoBtn(), exitBtn()];
+  }
+  var me = S.players.filter(function (p) { return p.id === S.me; })[0];
+  var price = S.top ? S.top.amount : 0, lead = S.top && S.top.id === S.me;
+  var leader = S.top ? S.players.filter(function (p) { return p.id === S.top.id; })[0].name : null;
+  var b = function (label, amount) {
+    return btn(label, function () { act('bid', S.lot, amount); }, 'primary', lead || amount > me.max || amount <= price);
+  };
+  return [
+    h('div', { 'class': 'stage' }, h('p', {}, S.cat + ' · Lote ' + (S.lot + 1)), h('h1', {}, S.item), h('div', { 'class': 'big' }, price),
+      h('p', {}, leader ? (lead ? 'Vas ganando' : 'Va ganando ' + leader) : 'Sin pujas todavía')),
+    h('div', { 'class': 'bids' }, b('+1', price + 1), b('+3', price + 3), b('Máx ' + me.max, me.max)),
+    h('p', { 'class': 'muted' }, me.won.length >= 5 ? 'Ya tienes tus 5 objetos.' : 'Te quedan ' + me.pts + ' puntos. Puedes pujar hasta ' + me.max + '.'),
+    S.host ? (S.top ? btn('¡Adjudicado a ' + leader + '!', function () { act('closeLot', S.lot, S.nbids); }, 'gold')
+                    : btn('Nadie puja: saltar objeto', function () { act('closeLot', S.lot, S.nbids); }, 'gold')) : null,
+    standings(), undoBtn(), exitBtn()];
+}
+
+function render() {
+  var a = document.activeElement, id = a && a.id, pos = a && a.selectionStart;
+  var views = !session ? homeView() : !S ? [h('p', {}, 'Conectando…')] : S.phase === 'lobby' ? lobbyView() : gameView();
+  if (msg) views.unshift(h('p', { 'class': 'msg', role: 'alert' }, msg));
+  app.replaceChildren.apply(app, views.filter(Boolean));
+  if (id && document.getElementById(id)) {
+    var el = document.getElementById(id); el.focus();
+    try { el.setSelectionRange(pos, pos); } catch (e) {}
+  }
+}
+render();
+ready = connect();
+ready.then(function () { if (session) listen(); }).catch(fail);
+</script>
+</body>
+</html>
