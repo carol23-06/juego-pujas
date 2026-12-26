@@ -29,16 +29,25 @@ button:disabled{opacity:.35}
 .row{display:flex;justify-content:space-between;align-items:center;gap:10px;border-bottom:1px solid var(--line);padding-bottom:6px}
 .row span{min-width:0;overflow-wrap:anywhere}
 .row button{min-height:38px;padding:4px 10px}
-.player{--c:hsl(calc(var(--n)*67) 60% 45%);background:var(--card);border:1px solid var(--line);border-left:6px solid var(--c);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:10px}
+.player{background:var(--card);border:1px solid var(--line);border-left:6px solid var(--c);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:10px}
 .player.active{border-color:var(--gold);border-left-color:var(--c);box-shadow:0 0 0 3px var(--gold)}
 .phead{display:flex;align-items:center;gap:12px}
-.coin{flex:none;width:58px;height:58px;border-radius:50%;background:var(--gold);color:#2a1d00;border:3px double #9a6b00;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1}
+.coin{flex:none;width:58px;height:58px;border-radius:50%;background:var(--c);color:var(--t);border:3px double var(--t);display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1}
 .coin b{font-size:1.4rem}.coin small{font-size:.7rem}
 .who{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px;overflow-wrap:anywhere}
 .meter{display:flex;gap:4px}.meter i{width:22px;height:7px;border-radius:4px;background:var(--line)}.meter i.on{background:var(--c)}
 .items{display:flex;flex-wrap:wrap;gap:6px;margin:0;padding:0;list-style:none}
 .items li{display:flex;align-items:center;gap:8px;background:var(--bg);border:1px solid var(--line);border-radius:99px;padding:4px 4px 4px 12px;max-width:100%;overflow-wrap:anywhere}
 .items b{flex:none;min-width:26px;text-align:center;border-radius:99px;background:var(--stage);color:var(--gold);font-size:.85rem;padding:1px 7px}
+.dot{display:inline-block;width:14px;height:14px;border-radius:50%;background:var(--c);margin-right:8px;vertical-align:-2px}
+.vote{border:2px solid var(--c);border-left-width:12px;text-align:left}
+.podium{display:flex;align-items:flex-end;gap:6px;padding-top:8px}
+.place{flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center}
+.winner{background:var(--c);color:var(--t);border-radius:10px;padding:6px 8px;width:100%;font-weight:800;overflow-wrap:anywhere}
+.step{width:100%;border-radius:12px 12px 0 0;background:var(--stage);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px}
+.step b{font-size:2.4rem;line-height:1;color:var(--gold)}
+.r1 .step{height:150px}.r2 .step{height:110px}.r3 .step{height:80px}
+.r1{order:2}.r2{order:1}.r3{order:3}
 .msg{border:2px solid var(--gold);border-radius:9px;padding:10px;background:var(--card)}
 </style>
 </head>
@@ -61,6 +70,8 @@ const firebaseConfig = {
 };
 /* ================================================================== */
 
+const COLORS = [['#f57c00','#241300'], ['#d32f2f','#ffffff'], ['#2e7d32','#ffffff'], ['#1565c0','#ffffff'], ['#fdd835','#2a2100'],
+  ['#f06292','#33001a'], ['#7b1fa2','#ffffff'], ['#26c6da','#00272c'], ['#795548','#ffffff'], ['#607d8b','#ffffff']];
 const MAX = 5, START = 20, PER_PLAYER = 10, CLOSED = 'closed';
 let db, uid, ready, stop = null, stopConn = null, lock = null;
 async function connect() {
@@ -75,7 +86,7 @@ async function connect() {
 const at = path => ref(db, 'games/' + path);
 function clean_(s, n) { return String(s || '').replace(/\s+/g, ' ').trim().slice(0, n); }
 function lines_(text) {
-  return String(text || '').split('\n').map(function (s) { return clean_(s, 80); })
+  return String(text || '').split('\n').map(function (s) { return clean_(s.replace(/^\s*[*•\-–]\s+/, ''), 80); })
     .filter(String).slice(0, 100);
 }
 function shuffle_(a) {
@@ -84,6 +95,13 @@ function shuffle_(a) {
   }
   return a;
 }
+/* color al azar entre los que no usa nadie */
+function color_(players) {
+  var used = players.map(function (p) { return p.color; });
+  var free = COLORS.map(function (c, i) { return i; }).filter(function (i) { return used.indexOf(i) < 0; });
+  return free[Math.floor(Math.random() * free.length)];
+}
+function paint(p) { return '--c:' + COLORS[p.color][0] + ';--t:' + COLORS[p.color][1]; }
 function find_(g, token) {
   for (var i = 0; i < g.players.length; i++) if (g.players[i].uid === token) return g.players[i];
   return null;
@@ -171,7 +189,11 @@ function view(g) {
     v: g.v, code: g.code, phase: g.phase, cat: g.cat, others: g.others, me: me.id, host: me.id === 1,
     lot: g.i, item: g.items[g.i] || null, price: t ? t.amount : 0, top: t ? { id: t.id, amount: t.amount } : null,
     turn: g.live ? g.turn : null,
-    players: g.players.map(p => ({ id: p.id, name: p.name, pts: p.pts, won: p.won, full: p.won.length >= MAX,
+    myVote: g.votes[me.id] || null,
+    voted: g.players.filter(p => g.votes[p.id]).length,
+    results: g.players.every(p => g.votes[p.id])
+      ? g.players.map(p => ({ id: p.id, votes: g.players.filter(q => g.votes[q.id] === p.id).length })) : null,
+    players: g.players.map(p => ({ id: p.id, name: p.name, color: p.color, pts: p.pts, won: p.won, full: p.won.length >= MAX,
       passed: !!g.live && g.passed.indexOf(p.id) >= 0 }))
   };
 }
@@ -213,7 +235,7 @@ const api = {
       const code = String(Math.floor(1000 + Math.random() * 9000));
       try { await set(at(code + '/host'), uid); } catch (e) { continue; } // código ocupado
       const g = { code, v: 1, phase: 'lobby', cat, others, items, i: 0, bids: [], passed: [], live: false, turn: null, skipped: [], nextId: 2,
-        players: [{ id: 1, uid, name, pts: START, won: [] }] };
+        votes: {}, players: [{ id: 1, uid, name, color: color_([]), pts: START, won: [] }] };
       await set(at(code + '/state'), JSON.stringify(g));
       return { code, state: view(g) };
     }
@@ -232,7 +254,7 @@ const api = {
       if (g.phase !== 'lobby') throw new Error('Esa partida ya ha empezado.');
       if (g.players.length > g.others) throw new Error('La partida está completa.');
       if (g.players.some(p => p.name.toLowerCase() === name.toLowerCase())) throw new Error('Ese nombre ya está cogido.');
-      g.players.push({ id: g.nextId++, uid, name, pts: START, won: [] });
+      g.players.push({ id: g.nextId++, uid, name, color: color_(g.players), pts: START, won: [] });
     });
     if (state.gone) throw new Error('Esa partida ya ha terminado.');
     return { code, state };
@@ -246,6 +268,8 @@ const api = {
       if (!q || q.id === 1) return;
       if (g.phase === 'play' && g.live && g.turn === id) { g.passed.push(id); g.turn = nextActor_(g, id); }
       g.players.splice(g.players.indexOf(q), 1);
+      delete g.votes[id];
+      for (const k in g.votes) if (g.votes[k] === id) delete g.votes[k];
       g.bids = g.bids.filter(b => b.id !== id);
       g.passed = g.passed.filter(x => x !== id);
       if (g.phase === 'play') resolve_(g);
@@ -278,6 +302,12 @@ const api = {
     g.lastActor = me.id;
     g.turn = nextActor_(g, me.id);
     resolve_(g);
+  }),
+  vote: (code, id) => mutate(code, false, (g, me) => {
+    if (g.phase !== 'done') throw new Error('La subasta todavía no ha terminado.');
+    if (g.votes[me.id]) throw new Error('Ya has votado.');
+    if (!byId_(g, id) || (id === me.id && g.players.length > 2)) throw new Error('No puedes votar a esa persona.');
+    g.votes[me.id] = id;
   }),
   addItems: (code, text) => {
     const extra = lines_(text);
@@ -341,7 +371,7 @@ function leave(text) {
   if (stopConn) stopConn(); stopConn = null;
   if (session) onDisconnect(at(session.code + '/state')).cancel().catch(function () {});
   if (lock) lock.release().catch(function () {}); lock = null;
-  confirmExit = confirmPass = false; confirmKick = null; form.custom = form.extra = '';
+  confirmExit = confirmPass = false; confirmKick = confirmVote = null; form.custom = form.extra = '';
   session = null; S = null; screen = 'home'; msg = text || ''; busy = false;
   render();
 }
@@ -436,7 +466,7 @@ function lobbyView() {
     h('div', { 'class': 'stage' }, h('p', {}, 'Código de la partida'), h('div', { 'class': 'code' }, S.code), h('p', {}, 'Categoría: ' + S.cat)),
     panel(h('h2', {}, 'Se han unido ' + joined + ' de ' + S.others),
       S.players.map(function (p) {
-        return h('div', { 'class': 'row' }, h('span', {}, p.name + (p.id === S.me ? ' (tú)' : p.id === 1 ? ' (anfitrión)' : '')), kickBtn(p));
+        return h('div', { 'class': 'row' }, h('span', {}, h('i', { 'class': 'dot', style: paint(p) }), p.name + (p.id === S.me ? ' (tú)' : p.id === 1 ? ' (anfitrión)' : '')), kickBtn(p));
       }),
       ),
     S.host ? btn('Comenzar', function () { act('startGame'); }, 'primary', joined !== S.others)
@@ -448,7 +478,7 @@ function standings() {
   return [h('h2', {}, 'Jugadores')].concat(S.players.map(function (p) {
     var tag = p.full ? 'completo' : S.turn === p.id ? 'su turno' : p.passed ? 'ha pasado' : p.pts <= 0 ? 'sin puntos' : null;
     var meter = [0, 1, 2, 3, 4].map(function (i) { return h('i', { 'class': i < p.won.length ? 'on' : null }); });
-    return h('div', { 'class': 'player' + (S.turn === p.id ? ' active' : ''), style: '--n:' + p.id },
+    return h('div', { 'class': 'player' + (S.turn === p.id ? ' active' : ''), style: paint(p) },
       h('div', { 'class': 'phead' },
         h('div', { 'class': 'coin' }, h('b', {}, p.pts), h('small', {}, 'puntos')),
         h('div', { 'class': 'who' }, h('strong', {}, p.name + (p.id === S.me ? ' (tú)' : '')),
@@ -467,10 +497,49 @@ function exitBtn() {
   });
 }
 
+var confirmVote = null;
+function votePanel() {
+  if (S.myVote) return panel(h('h2', {}, 'Voto enviado'),
+    h('p', { 'class': 'muted' }, 'Han votado ' + S.voted + ' de ' + S.players.length + '. Esperando al resto…'));
+  return panel(h('h2', {}, '¿Quién tiene la mejor colección?'),
+    S.players.filter(function (p) { return p.id !== S.me || S.players.length <= 2; }).map(function (p) {
+      var b = btn(confirmVote === p.id ? '¿Votar a ' + p.name + '? Pulsa otra vez' : p.name + (p.id === S.me ? ' (tú)' : ''), function () {
+        if (confirmVote !== p.id) { confirmVote = p.id; render(); return; }
+        confirmVote = null; act('vote', p.id);
+      }, 'vote');
+      b.setAttribute('style', paint(p));
+      return b;
+    }),
+    h('p', { 'class': 'muted' }, 'Han votado ' + S.voted + ' de ' + S.players.length + '. El voto no se puede cambiar.'));
+}
+/* los empates comparten escalón */
+function podium() {
+  var scores = S.results.map(function (r) { return r.votes; })
+    .filter(function (v, i, a) { return v > 0 && a.indexOf(v) === i; }).sort(function (a, b) { return b - a; });
+  var withVotes = function (v) {
+    return S.players.filter(function (p) { return S.results.some(function (r) { return r.id === p.id && r.votes === v; }); });
+  };
+  var label = function (v) { return v + (v === 1 ? ' voto' : ' votos'); };
+  var rest = S.players.filter(function (p) {
+    return !scores.slice(0, 3).some(function (v) { return withVotes(v).some(function (q) { return q.id === p.id; }); });
+  });
+  return panel(h('h2', {}, 'Resultados'),
+    h('div', { 'class': 'podium' }, scores.slice(0, 3).map(function (v, i) {
+      return h('div', { 'class': 'place r' + (i + 1) },
+        i === 0 ? h('span', { style: 'font-size:2.2rem', 'aria-hidden': 'true' }, '🏆') : null,
+        withVotes(v).map(function (p) { return h('div', { 'class': 'winner', style: paint(p) }, p.name); }),
+        h('div', { 'class': 'step' }, h('b', {}, (i + 1) + 'º'), h('span', {}, label(v))));
+    })),
+    rest.map(function (p) {
+      var v = S.results.filter(function (r) { return r.id === p.id; })[0].votes;
+      return h('div', { 'class': 'row' }, h('span', {}, h('i', { 'class': 'dot', style: paint(p) }), p.name), h('span', {}, label(v)));
+    }));
+}
+
 function gameView() {
   if (S.phase === 'done') {
-    return [h('div', { 'class': 'stage' }, h('h1', {}, 'Subasta cerrada'), h('p', {}, 'Ahora votad quién tiene la mejor colección.')),
-      standings(), exitBtn()];
+    return [h('div', { 'class': 'stage' }, h('h1', {}, 'Subasta cerrada'), h('p', {}, S.results ? 'Ya ha votado todo el mundo.' : 'Ahora votad quién tiene la mejor colección.')),
+      S.results ? podium() : votePanel(), standings(), exitBtn()];
   }
   if (!S.item) {
     return [h('div', { 'class': 'stage' }, h('h1', {}, 'Faltan objetos'), h('p', {}, S.host ? 'Añade más para terminar.' : 'Esperando al anfitrión…')),
